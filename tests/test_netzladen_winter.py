@@ -37,12 +37,52 @@ class PlannerTest(unittest.TestCase):
             for hour in range(24)
         ]
 
-    def plan(self, previous=None, owned=False, price_ct=None, charging=False):
+    def plan(self, previous=None, owned=False, price_ct=None, charging=False,
+             entities=None, daylight=None):
+        if entities is None:
+            entities = {"sensor.pv": SimpleNamespace(state="16", attributes={"detailedHourly": self.rows})}
         return planner.calculate(
-            self.now, self.settings, lambda key, kind: self.readings.get(key),
-            {"sensor.pv": SimpleNamespace(state="16", attributes={"detailedHourly": self.rows})},
+            self.now, self.settings, lambda key, kind: self.readings.get(key), entities,
             self.weather, previous or {}, owned, price_ct=price_ct, charging=charging,
+            daylight=daylight,
         )
+
+    def test_daily_forecast_uses_today_total_and_daylight(self):
+        self.settings["pv_forecast_format"] = "daily"
+        entity = SimpleNamespace(
+            state="4180", attributes={"unit_of_measurement": "Wh"}, last_reported=self.now,
+        )
+        daylight = (self.now.replace(hour=8, minute=30), self.now.replace(hour=16, minute=30))
+        plan = self.plan(entities={"sensor.pv": entity}, daylight=daylight)
+        self.assertTrue(plan["forecast_valid"])
+        self.assertEqual(plan["forecast_source"], "sensor.pv")
+        self.assertEqual(plan["pv_diagnostics"]["raw_pv_kwh"], 4.18)
+        self.assertEqual(plan["target"], 100)
+
+        slots = [(self.now.replace(hour=hour).timestamp(), hour) for hour in range(24)]
+        profile = planner.daily_pv_forecast(entity, self.now, slots, daylight)
+        self.assertAlmostEqual(sum(profile), 4.18)
+        self.assertEqual(profile[:8], [0.0] * 8)
+        self.assertEqual(profile[17:], [0.0] * 7)
+        self.assertGreater(profile[12], profile[8])
+
+    def test_daily_forecast_rejects_yesterday_and_unusable_units(self):
+        self.settings.update(pv_forecast_format="daily", pv_tomorrow="sensor.tomorrow")
+        today = SimpleNamespace(state="4180", attributes={"unit_of_measurement": "Wh"},
+                                last_reported=self.now - timedelta(minutes=1))
+        tomorrow = SimpleNamespace(state="3886", attributes={"unit_of_measurement": "Wh"},
+                                   last_reported=self.now)
+        daylight = (self.now.replace(hour=8), self.now.replace(hour=17))
+        entities = {"sensor.pv": today, "sensor.tomorrow": tomorrow}
+        stale = self.plan(entities=entities, daylight=daylight, owned=True)
+        self.assertFalse(stale["forecast_valid"])
+        self.assertEqual(stale["command"], "release")
+        today.last_reported = self.now
+        today.attributes["unit_of_measurement"] = "W"
+        self.assertFalse(self.plan(entities=entities, daylight=daylight)["forecast_valid"])
+        today.attributes["unit_of_measurement"] = "Wh"
+        today.state = "0"
+        self.assertTrue(self.plan(entities=entities)["forecast_valid"])
 
     def test_dynamic_tariff_starts_below_limit_and_stops_above_it(self):
         self.now += timedelta(hours=13)

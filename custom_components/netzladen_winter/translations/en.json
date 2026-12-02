@@ -42,8 +42,9 @@
         "title": "Forecast and charge planning",
         "description": "Select forecast sources and charge planning parameters.",
         "data": {
-          "pv_today": "Hourly PV forecast for today",
-          "pv_tomorrow": "Hourly PV forecast for tomorrow (optional)",
+          "pv_forecast_format": "PV forecast format",
+          "pv_today": "PV forecast for today",
+          "pv_tomorrow": "PV forecast for tomorrow (optional, for hourly forecasts)",
           "weather": "Hourly weather forecast (optional)",
           "outdoor_temperature": "Outdoor temperature (optional)",
           "low_pv_kwh": "PV threshold for a full charge",
@@ -52,7 +53,8 @@
           "winter_months": "Active months (1 = January)"
         },
         "data_description": {
-          "pv_today": "Solcast or a compatible sensor with a complete hourly forecast in the detailedHourly attribute.",
+          "pv_forecast_format": "Choose hourly values for Solcast or a daily total for Forecast.Solar.",
+          "pv_today": "Hourly mode needs a sensor with the detailedHourly attribute. In daily mode, select the sensor with the total expected production for today.",
           "fallback_load_kw": "Estimated average household load for hours without sufficient learning data."
         }
       },
@@ -203,8 +205,9 @@
         "title": "Forecast and charge planning",
         "description": "Select forecast sources and charge planning parameters.",
         "data": {
-          "pv_today": "Hourly PV forecast for today",
-          "pv_tomorrow": "Hourly PV forecast for tomorrow (optional)",
+          "pv_forecast_format": "PV forecast format",
+          "pv_today": "PV forecast for today",
+          "pv_tomorrow": "PV forecast for tomorrow (optional, for hourly forecasts)",
           "weather": "Hourly weather forecast (optional)",
           "outdoor_temperature": "Outdoor temperature (optional)",
           "low_pv_kwh": "PV threshold for a full charge",
@@ -213,7 +216,8 @@
           "winter_months": "Active months (1 = January)"
         },
         "data_description": {
-          "pv_today": "Solcast or a compatible sensor with a complete hourly forecast in the detailedHourly attribute.",
+          "pv_forecast_format": "Choose hourly values for Solcast or a daily total for Forecast.Solar.",
+          "pv_today": "Hourly mode needs a sensor with the detailedHourly attribute. In daily mode, select the sensor with the total expected production for today.",
           "fallback_load_kw": "Estimated average household load for hours without sufficient learning data."
         }
       },
@@ -297,6 +301,12 @@
     }
   },
   "selector": {
+    "pv_forecast_format": {
+      "options": {
+        "hourly": "Hourly values (e.g. Solcast)",
+        "daily": "Daily total (e.g. Forecast.Solar)"
+      }
+    },
     "load_source": {
       "options": {
         "direct": "Household energy meter",

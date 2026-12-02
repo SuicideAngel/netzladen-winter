@@ -42,8 +42,9 @@
         "title": "Prognose und Ladeplanung",
         "description": "Wähle die Prognosequellen und die Parameter für die Ladeplanung.",
         "data": {
-          "pv_today": "PV-Stundenprognose heute",
-          "pv_tomorrow": "PV-Stundenprognose morgen (optional)",
+          "pv_forecast_format": "Format der PV-Prognose",
+          "pv_today": "PV-Prognose heute",
+          "pv_tomorrow": "PV-Prognose morgen (optional, für Stundenwerte)",
           "weather": "Stündliche Wetterprognose (optional)",
           "outdoor_temperature": "Außentemperatur (optional)",
           "low_pv_kwh": "PV-Schwelle für Vollladung",
@@ -52,7 +53,8 @@
           "winter_months": "Aktive Monate (1 = Januar)"
         },
         "data_description": {
-          "pv_today": "Solcast oder ein kompatibler Sensor mit vollständigen Stundenwerten im Attribut detailedHourly.",
+          "pv_forecast_format": "Wähle Stundenwerte für Solcast oder Tagesmenge für Forecast.Solar.",
+          "pv_today": "Im Stundenmodus muss der Sensor detailedHourly liefern. Im Tagesmodus wählst du den Sensor für die gesamte heute erwartete Erzeugung.",
           "fallback_load_kw": "Geschätzte mittlere Hauslast für Stunden ohne ausreichende Lerndaten."
         }
       },
@@ -203,8 +205,9 @@
         "title": "Prognose und Ladeplanung",
         "description": "Wähle die Prognosequellen und die Parameter für die Ladeplanung.",
         "data": {
-          "pv_today": "PV-Stundenprognose heute",
-          "pv_tomorrow": "PV-Stundenprognose morgen (optional)",
+          "pv_forecast_format": "Format der PV-Prognose",
+          "pv_today": "PV-Prognose heute",
+          "pv_tomorrow": "PV-Prognose morgen (optional, für Stundenwerte)",
           "weather": "Stündliche Wetterprognose (optional)",
           "outdoor_temperature": "Außentemperatur (optional)",
           "low_pv_kwh": "PV-Schwelle für Vollladung",
@@ -213,7 +216,8 @@
           "winter_months": "Aktive Monate (1 = Januar)"
         },
         "data_description": {
-          "pv_today": "Solcast oder ein kompatibler Sensor mit vollständigen Stundenwerten im Attribut detailedHourly.",
+          "pv_forecast_format": "Wähle Stundenwerte für Solcast oder Tagesmenge für Forecast.Solar.",
+          "pv_today": "Im Stundenmodus muss der Sensor detailedHourly liefern. Im Tagesmodus wählst du den Sensor für die gesamte heute erwartete Erzeugung.",
           "fallback_load_kw": "Geschätzte mittlere Hauslast für Stunden ohne ausreichende Lerndaten."
         }
       },
@@ -297,6 +301,12 @@
     }
   },
   "selector": {
+    "pv_forecast_format": {
+      "options": {
+        "hourly": "Stundenwerte (z. B. Solcast)",
+        "daily": "Tagesmenge (z. B. Forecast.Solar)"
+      }
+    },
     "load_source": {
       "options": {
         "direct": "Hausverbrauchszähler",

@@ -16,6 +16,7 @@ DEFAULTS = {
     "price_limit_ct": 20.0,
     "price_max_age_min": 90,
     "low_pv_kwh": 5.0,
+    "pv_forecast_format": "hourly",
     "buffer_kwh": 1.0,
     "end_time": "05:00:00",
     "winter_months": ["11", "12", "1", "2"],

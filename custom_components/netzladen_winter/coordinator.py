@@ -5,22 +5,22 @@ import logging
 
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import DEFAULTS, DOMAIN, LEARNING_KEYS, NAME
 from .controls import BatteryControl, price_from_state
-from .planner import calculate, finite
+from .planner import calculate, energy_to_kwh, finite
 
 LOGGER = logging.getLogger(__name__)
 
 def convert(value, unit, kind):
+    if kind == "energy":
+        return energy_to_kwh(value, unit)
     value = finite(value)
     if value is None:
         return None
-    if kind == "energy":
-        factor = {None: 1, "kWh": 1, "Wh": 0.001, "MWh": 1000}.get(unit)
-        return value * factor if factor is not None and value >= 0 else None
     if kind == "temperature":
         if unit == "°F":
             value = (value - 32) * 5 / 9
@@ -114,9 +114,15 @@ class WinterCoordinator(DataUpdateCoordinator):
                         entities[entity_id] = self.hass.states.get(entity_id)
                 charging = (self.control.is_charging() if self.settings["control_enabled"]
                             else self.previous.get("command") == "charge")
+                daylight = None
+                if self.settings["pv_forecast_format"] == "daily":
+                    daylight = (
+                        get_astral_event_date(self.hass, "sunrise", now.date()),
+                        get_astral_event_date(self.hass, "sunset", now.date()),
+                    )
                 plan = calculate(
                     now, self.settings, self.read, entities, weather, self.previous, owned,
-                    price_ct=self.control.current_price(), charging=charging,
+                    price_ct=self.control.current_price(), charging=charging, daylight=daylight,
                 )
                 if status is None:
                     status = await self.control.async_apply(plan["command"])

@@ -95,6 +95,7 @@ class SetupForms:
                 self.values.update(user_input)
                 return await self.async_step_charge_power()
         return self.form("planning", {
+            "pv_forecast_format": select(("hourly", "daily"), translation_key="pv_forecast_format"),
             "pv_today": entity("sensor"),
             "pv_tomorrow": entity("sensor"),
             "weather": entity("weather"),

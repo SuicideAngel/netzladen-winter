@@ -20,6 +20,12 @@ def finite(value, minimum=-1e12, maximum=1e12):
     return number if minimum <= number <= maximum else None
 
 
+def energy_to_kwh(value, unit):
+    factor = {None: 1, "kWh": 1, "Wh": 0.001, "MWh": 1000}.get(unit)
+    energy = finite(value, minimum=0)
+    return energy * factor if factor is not None and energy is not None else None
+
+
 def counter_delta(current, previous, limit):
     if current is None or previous is None:
         return None
@@ -103,6 +109,34 @@ def pv_forecast(entities, settings, now, midnight, day_hours):
     return None, [], "", False
 
 
+def daily_pv_forecast(entity, now, day_slots, daylight):
+    """Estimate hourly PV production from today's reported energy and daylight."""
+    if entity is None:
+        return None
+    reported = parse_date(entity.last_reported, now)
+    unit = entity.attributes.get("unit_of_measurement")
+    total = energy_to_kwh(entity.state, unit) if unit is not None else None
+    if total is None or reported is None or reported.date() != now.date():
+        return None
+    if total == 0:
+        return [0.0] * 24
+    if not daylight or None in daylight:
+        return None
+    sunrise, sunset = (event.timestamp() for event in daylight)
+    if sunset <= sunrise:
+        return None
+
+    weights = [0.0] * 24
+    duration = sunset - sunrise
+    for start, hour in day_slots:
+        left, right = max(start, sunrise), min(start + 3600, sunset)
+        if right > left:
+            weights[hour] += (math.cos(math.pi * (left - sunrise) / duration)
+                              - math.cos(math.pi * (right - sunrise) / duration))
+    weight_sum = sum(weights)
+    return [total * weight / weight_sum for weight in weights] if weight_sum else None
+
+
 def conservative_pv(raw, low, weather, previous_fog):
     def fog(row):
         return row.get("condition") == "fog" or (
@@ -127,7 +161,8 @@ def conservative_pv(raw, low, weather, previous_fog):
     return planned, modes, morning_fog
 
 
-def calculate(now, settings, read, entities, weather_rows, old, owned, *, price_ct=None, charging=False):
+def calculate(now, settings, read, entities, weather_rows, old, owned, *,
+              price_ct=None, charging=False, daylight=None):
     """Return a plan, diagnostics and the data needed for the next calculation."""
     low_pv_kwh = settings['low_pv_kwh']
     buffer_kwh = settings['buffer_kwh']
@@ -252,9 +287,17 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *, price_
          datetime.datetime.fromtimestamp(midnight.timestamp() + offset * 3600, now.tzinfo).hour)
         for offset in range(day_hours)
     ]
-    raw_pv, low_pv, forecast_source, low_fallback = pv_forecast(
-        entities, settings, now, midnight, day_hours
-    )
+    forecast_format = settings.get("pv_forecast_format", "hourly")
+    if forecast_format == "daily":
+        today_entity = settings["pv_today"]
+        raw_pv = daily_pv_forecast(entities.get(today_entity), now, day_slots, daylight)
+        low_pv = [value * 0.25 for value in raw_pv] if raw_pv is not None else []
+        forecast_source = today_entity if raw_pv is not None else ""
+        low_fallback = raw_pv is not None
+    else:
+        raw_pv, low_pv, forecast_source, low_fallback = pv_forecast(
+            entities, settings, now, midnight, day_hours
+        )
     previous_night = old.get('daily_forecasts', {}).get(today, {}).get('pv_night', {})
     pv, pv_modes, fog_risk = (None, [], False)
     if raw_pv is not None:
@@ -293,7 +336,9 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *, price_
         full_date = today
     force_full = not price_based and full_date == today
     target = 100.0
-    reason = 'Stündliche PV-Prognose fehlt'
+    missing_forecast = ('PV-Tagesprognose für heute fehlt' if forecast_format == "daily"
+                        else 'Stündliche PV-Prognose fehlt')
+    reason = missing_forecast
     if forecast_valid:
         if force_full or pv_total <= low_pv_kwh:
             target = 100.0
@@ -333,7 +378,7 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *, price_
         if not hardware_valid:
             reason = 'Ladestand, Kapazität oder Reserve ungültig'
         elif not forecast_valid:
-            reason = 'Stündliche PV-Prognose fehlt'
+            reason = missing_forecast
         elif price_based:
             if soc < target:
                 command = 'charge'
@@ -416,6 +461,7 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *, price_
                    'weather_adjustment_kwh': round(sum(weather_adjustment), 3),
                    'base_load_profile': base_profile, 'pv_kwh': pv_total,
                    'forecast_valid': forecast_valid, 'forecast_source': forecast_source,
+                   'pv_forecast_format': forecast_format,
                    'low_pv_kwh': low_pv_kwh, 'max_charge_w': charge_w,
                    'storage_charge_w': storage_charge_w,
                    'load_profile': profile, 'profile_counts': counts,
