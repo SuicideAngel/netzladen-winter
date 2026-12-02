@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+from decimal import Decimal
 
 from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError
@@ -42,23 +43,41 @@ class BatteryControl:
         obj = self.hass.states.get(entity_id)
         return obj.state if obj else None
 
-    def number_value(self, entity_id, value, unit):
+    def number_scale(self, entity_id, unit):
         obj = self.hass.states.get(entity_id)
         if obj is None or obj.state in UNAVAILABLE:
             raise HomeAssistantError(f"{entity_id} ist nicht verfügbar")
         entity_unit = obj.attributes.get("unit_of_measurement") or unit
         if unit == "W" and entity_unit == "kW":
-            value /= 1000
-        elif entity_unit != unit:
+            return 1000
+        if entity_unit != unit:
             raise HomeAssistantError(f"{entity_id} hat eine ungeeignete Einheit")
-        return value
+        return 1
 
-    def prepare_number(self, entity_id, value):
+    def number_limits(self, entity_id):
         obj = self.hass.states.get(entity_id)
         attributes = obj.attributes if obj else {}
         minimum, maximum = finite(attributes.get("min")), finite(attributes.get("max"))
-        step = finite(attributes.get("step"), 0)
-        if minimum is None or maximum is None or not minimum <= value <= maximum:
+        step = finite(attributes.get("step"), minimum=0) or 0
+        if minimum is None or maximum is None or maximum < minimum:
+            raise HomeAssistantError(f"{entity_id} meldet keinen gültigen Wertebereich")
+        return minimum, maximum, step
+
+    def floor_number(self, entity_id, ceiling):
+        """Find the highest supported value at or below a power limit."""
+        minimum, maximum, step = self.number_limits(entity_id)
+        lower = Decimal(str(minimum))
+        value = min(Decimal(str(ceiling)), Decimal(str(maximum)))
+        if value < lower:
+            raise HomeAssistantError(f"{entity_id} erlaubt keinen Wert bis {value:g}")
+        if step:
+            increment = Decimal(str(step))
+            value = lower + ((value - lower) // increment) * increment
+        return float(value)
+
+    def prepare_number(self, entity_id, value):
+        minimum, maximum, step = self.number_limits(entity_id)
+        if not minimum <= value <= maximum:
             raise HomeAssistantError(f"{entity_id} akzeptiert den Sollwert {value:g} nicht")
         if step and not math.isclose((value - minimum) / step, round((value - minimum) / step),
                                      abs_tol=1e-6, rel_tol=0):
@@ -137,12 +156,14 @@ class BatteryControl:
 
         cfg = self.settings
         try:
-            charge_w = grid_charge_power(cfg)
-            limit = self.number_value(cfg["charge_limit"], charge_w, "W")
-            power = self.number_value(cfg["forced_power"], charge_w, "W")
-            self.number_value(cfg["max_soc_control"], 100, "%")
-            self.prepare_number(cfg["charge_limit"], limit)
-            self.prepare_number(cfg["forced_power"], power)
+            charge_w = Decimal(str(grid_charge_power(cfg)))
+            limit_scale = self.number_scale(cfg["charge_limit"], "W")
+            limit = self.floor_number(cfg["charge_limit"], charge_w / limit_scale)
+            power_scale = self.number_scale(cfg["forced_power"], "W")
+            power = self.floor_number(cfg["forced_power"], Decimal(str(limit)) * limit_scale / power_scale)
+            if power <= 0:
+                raise HomeAssistantError("Unter der eingestellten Ladegrenze ist keine positive Zwangsladeleistung möglich")
+            self.number_scale(cfg["max_soc_control"], "%")
             self.prepare_number(cfg["forced_power"], 0)
             self.prepare_number(cfg["max_soc_control"], 100)
             self.prepare_select(cfg["ems_control"], cfg["forced_mode"], cfg["normal_mode"])
@@ -159,9 +180,9 @@ class BatteryControl:
                     return "blocked"
                 release_limit = old_limit
                 if (storage_charge_w := cfg.get("storage_charge_w")) is not None:
-                    storage_limit = self.number_value(cfg["charge_limit"], storage_charge_w, "W")
-                    release_limit = min(old_limit, storage_limit)
-                    self.prepare_number(cfg["charge_limit"], release_limit)
+                    storage_limit = Decimal(str(storage_charge_w)) / limit_scale
+                    release_limit = min(Decimal(str(old_limit)), storage_limit)
+                release_limit = self.floor_number(cfg["charge_limit"], release_limit)
                 recovery = {key: cfg[key] for key in (*CONTROL_TARGETS, *CONTROL_READBACK, *CONTROL_OPTIONS)}
                 recovery.update(old_limit=old_limit, old_max=old_max, release_limit=release_limit)
                 await self.store.async_save(recovery)
@@ -220,7 +241,9 @@ class BatteryControl:
                 cfg["forced_power"]: 0,
             })
             limits = {
-                cfg["charge_limit"]: cfg.get("release_limit", cfg["old_limit"]),
+                cfg["charge_limit"]: self.floor_number(
+                    cfg["charge_limit"], cfg.get("release_limit", cfg["old_limit"]),
+                ),
                 cfg["max_soc_control"]: cfg["old_max"],
             }
             for entity, value in limits.items():

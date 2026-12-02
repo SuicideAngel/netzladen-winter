@@ -99,9 +99,10 @@ class ControlTest(unittest.IsolatedAsyncioTestCase):
         self.control = controls.BatteryControl(hass, "test", cfg)
 
     @staticmethod
-    def number(value, unit, max_value, step):
+    def number(value, unit, max_value, step, minimum=0):
         return SimpleNamespace(
-            state=str(value), attributes={"unit_of_measurement": unit, "min": 0, "max": max_value, "step": step},
+            state=str(value),
+            attributes={"unit_of_measurement": unit, "min": minimum, "max": max_value, "step": step},
         )
 
     @staticmethod
@@ -151,6 +152,40 @@ class ControlTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.control.matches(cfg["charge_limit"], 4))
         self.assertTrue(self.control.matches(cfg["max_soc_control"], 85))
         self.assertIsNone(self.control.store.data)
+
+    async def test_different_power_steps_are_rounded_down_on_charge_and_release(self):
+        cfg = self.settings
+        cfg.update(charge_w=2300, storage_charge_w=4860)
+        self.states[cfg["charge_limit"]] = self.number(5760, "W", 4860, 100, minimum=10)
+        self.states[cfg["forced_power"]] = self.number(0, "W", 4860, 100)
+
+        self.assertEqual(await self.control.async_apply("charge"), "charge")
+        self.assertTrue(self.control.matches(cfg["charge_limit"], 2210))
+        self.assertTrue(self.control.matches(cfg["forced_power"], 2200))
+        self.assertTrue(await self.control.async_release())
+        self.assertTrue(self.control.matches(cfg["charge_limit"], 4810))
+        self.assertTrue(self.control.matches(cfg["forced_power"], 0))
+
+    async def test_forced_power_respects_rounded_limit_across_units(self):
+        cfg = self.settings
+        cfg.update(charge_w=2300, storage_charge_w=4860)
+        self.states[cfg["charge_limit"]] = self.number(4.01, "kW", 4.86, 0.1, minimum=0.01)
+        self.states[cfg["forced_power"]] = self.number(0, "W", 4860, 100)
+
+        self.assertEqual(await self.control.async_apply("charge"), "charge")
+        self.assertTrue(self.control.matches(cfg["charge_limit"], 2.21))
+        self.assertTrue(self.control.matches(cfg["forced_power"], 2200))
+        self.assertTrue(await self.control.async_release())
+        self.assertTrue(self.control.matches(cfg["charge_limit"], 4.01))
+
+    async def test_unreachable_positive_power_blocks_before_writes(self):
+        cfg = self.settings
+        cfg["charge_w"] = 50
+        self.states[cfg["forced_power"]] = self.number(0, "W", 4860, 100)
+
+        with self.assertLogs(controls.LOGGER, level="WARNING"):
+            self.assertEqual(await self.control.async_apply("charge"), "blocked")
+        self.assertFalse(self.writes)
 
     async def test_unchanged_but_recent_price_is_valid_and_expiry_releases(self):
         cfg = self.settings
