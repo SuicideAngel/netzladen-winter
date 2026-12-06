@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Battery and equipment",
-        "description": "Select the battery readings and installed equipment.",
+        "description": "Select the battery readings and installed equipment. Detected entities from M. Kaiser's Sungrow package are preselected and can be changed.",
         "data": {
           "battery_soc": "Current state of charge",
           "min_soc": "Minimum SoC",

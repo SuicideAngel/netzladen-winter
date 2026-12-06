@@ -4,6 +4,12 @@
 
 Home-Assistant-Integration für die Netzladung eines Heimspeichers. Sie berechnet den Ziel-Ladestand aus Verbrauch, PV-Prognose und optionalem Wetter. Alle Einstellungen liegen in der Home-Assistant-Oberfläche.
 
+## Getestete Anlagen und Prognosen
+
+- Sungrow **SH10RT** mit **SBR160**
+- Sungrow **SH6.0RT** mit **SBR096**
+- **Solcast** mit Stundenwerten und **Forecast.Solar** mit Tageswerten
+
 ## Voraussetzungen
 
 - **Home Assistant 2026.11 oder neuer.**
@@ -14,9 +20,11 @@ Home-Assistant-Integration für die Netzladung eines Heimspeichers. Sie berechne
 
 ## Installation
 
-Über HACS als benutzerdefinierte Integration installieren, Home Assistant neu starten und **Netzladen Winter** unter **Einstellungen → Geräte & Dienste → Integration hinzufügen** einrichten.
+Füge `SuicideAngel/netzladen-winter` im **Marketplace → Benutzerdefinierte Repositories** als Integration hinzu und installiere **Netzladen Winter**. Starte Home Assistant neu, wenn du dazu aufgefordert wirst, und öffne **Einstellungen → Geräte & Dienste → Integration hinzufügen**.
 
 ## Einrichtung
+
+Bei der Ersteinrichtung mit einem einzelnen Sungrow-Wechselrichter und M. Kaisers Modbus-Anbindung werden erkannte Speicherentitäten, fortlaufende Energiezähler und bei aktiver Steuerung die passenden Regler vorausgewählt. Du kannst jeden Vorschlag ändern. Wähle die PV-Prognose und bei einem dynamischen Tarif den Preissensor selbst aus. Prüfe die Speicherkapazität, die Ladegrenzen und bei Bedarf die separaten Zähler für Wärmepumpe und Wallbox.
 
 | Bereich | Was du einstellst |
 | --- | --- |
@@ -30,6 +38,24 @@ Im **dynamischen Modus** liefert der Preissensor den aktuell geltenden Arbeitspr
 Unter **Prognose und Ladeplanung** wählst du **Stundenwerte** für Solcast oder einen kompatiblen Sensor mit `detailedHourly`. Für Forecast.Solar wählst du **Tagesmenge** und den Sensor **Geschätzte Energieerzeugung – heute**. In diesem Modus verteilt Netzladen Winter den Tageswert geschätzt zwischen Sonnenaufgang und Sonnenuntergang am hinterlegten Standort. Eine noch aus dem Vortag stammende Sensormeldung gilt als fehlende Prognose. Der optionale Sensor für morgen wird im Stundenmodus als Ersatz geprüft, wenn seine Stundenwerte nach einem Datumswechsel zum aktuellen Tag gehören.
 
 Die Einstellung **Maximale Zeit ohne Preismeldung** zählt ab der letzten Meldung des Sensors an Home Assistant. Bleibt eine neue Meldung länger als die eingestellte Zeit aus, endet die Freigabe auch bei einem zuletzt günstigen Preis. Standard sind 90 Minuten. Eine neue Meldung mit demselben Preis setzt die Frist zurück.
+
+## Lade- und Entladeleistung der Sungrow-SBR-Speicher
+
+Die Leistungen in der Tabelle gelten auf der Batterieseite (DC). Sungrow gibt für Laden und Entladen dieselben Werte an. Die DC-Nennleistung und die maximale Leistung sind unterschiedliche Angaben. Die tatsächlich verfügbare Leistung hängt unter anderem von Batteriespannung, Temperatur und Wechselrichter ab. [Sungrow-Datenblatt](https://info-support.sungrowpower.com/application/pdf/2024/09/13/DS_20240907_SBR064_096_128_160_192_224_256_Datasheet_V5_EN.pdf#page=2) · [Sungrow-Batteriehandbuch, Tabellen 10-1 und 10-2](https://info-support.sungrowpower.com/application/pdf/2025/03/04/SBR064-256-UEN-Ver22-202502.pdf#page=64)
+
+| Modell | Nutzbare Kapazität | DC-Nennleistung | Max. Ladeleistung | Max. Entladeleistung |
+| --- | ---: | ---: | ---: | ---: |
+| SBR064 | 6,4 kWh | 3,84 kW | 4,38 kW | 4,38 kW |
+| SBR096 | 9,6 kWh | 5,76 kW | 6,57 kW | 6,57 kW |
+| SBR128 | 12,8 kWh | 7,68 kW | 8,76 kW | 8,76 kW |
+| SBR160 | 16,0 kWh | 9,60 kW | 10,95 kW | 10,95 kW |
+| SBR192 | 19,2 kWh | 11,52 kW | 13,14 kW | 13,14 kW |
+| SBR224 | 22,4 kWh | 13,44 kW | 15,33 kW | 15,33 kW |
+| SBR256 | 25,6 kWh | 15,36 kW | 17,52 kW | 17,52 kW |
+
+Für **SBR064 am SHRT-Wechselrichter** nennt Sungrow maximal **20 A** Lade- und Entladestrom. Das entspricht bei 128 V Nennspannung rund **2,56 kW**. Prüfe, ob dein konkretes Wechselrichtermodell für den SBR064 freigegeben ist. [Sungrow-Datenblatt, Fußnote 3](https://info-support.sungrowpower.com/application/pdf/2024/09/13/DS_20240907_SBR064_096_128_160_192_224_256_Datasheet_V5_EN.pdf#page=2)
+
+Passe unter **Ladeleistung** die **maximale Ladeleistung des Speichers** und die **maximale Netzladeleistung** in **Watt** an deine Anlage an. Richte dich nach der kleineren zulässigen Grenze von Speicher und Wechselrichter. Beim Netzladen gilt der kleinere der beiden eingestellten Werte. Wenn du die Entladegrenze anpassen möchtest, stellst du sie am Wechselrichter oder in der Sungrow-Anbindung ein.
 
 ## Vorschau und Steuerung
 

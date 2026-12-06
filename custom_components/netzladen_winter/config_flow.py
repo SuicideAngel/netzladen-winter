@@ -5,10 +5,11 @@ from datetime import time
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
 
 from .const import CONTROL_OPTIONS, CONTROL_READBACK, CONTROL_TARGETS, DEFAULTS, DOMAIN, NAME
 from .planner import BALANCE
+from .sungrow import suggest_entities
 
 
 def entity(*domains):
@@ -35,11 +36,16 @@ def select(values, *, multiple=False, translation_key=None):
 class SetupForms:
     """Use the same sequential forms for setup and options."""
 
+    sungrow_suggestions = None
+
     def __init__(self):
         self.values = {}
 
     def form(self, step, fields, optional=(), user_input=None, errors=None):
-        suggested = {**DEFAULTS, **self.saved, **self.values, **(user_input or {})}
+        sungrow = self.sungrow_suggestions or {}
+        if step != "user" and self.values.get("battery_soc") != sungrow.get("battery_soc"):
+            sungrow = {}
+        suggested = {**DEFAULTS, **sungrow, **self.saved, **self.values, **(user_input or {})}
         schema = vol.Schema({
             (vol.Optional(key) if key in optional else vol.Required(key)): field
             for key, field in fields.items()
@@ -196,6 +202,8 @@ class ConfigFlow(SetupForms, config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
+        if self.sungrow_suggestions is None:
+            self.sungrow_suggestions = suggest_entities(er.async_get(self.hass), self.hass.states)
         return await super().async_step_user(user_input)
 
     @staticmethod

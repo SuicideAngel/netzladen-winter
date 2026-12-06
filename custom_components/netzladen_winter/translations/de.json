@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Speicher und Anlage",
-        "description": "Wähle die Messwerte des Speichers und gib an, welche Geräte vorhanden sind.",
+        "description": "Wähle die Messwerte des Speichers und gib an, welche Geräte vorhanden sind. Erkannte Entitäten aus M. Kaisers Sungrow-Anbindung sind vorausgewählt und können geändert werden.",
         "data": {
           "battery_soc": "Aktueller Ladestand",
           "min_soc": "Mindest-SoC",
