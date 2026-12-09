@@ -153,6 +153,23 @@ class ControlTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.control.matches(cfg["max_soc_control"], 85))
         self.assertIsNone(self.control.store.data)
 
+    async def test_hold_stops_charging_and_keeps_forced_mode_until_price_rises(self):
+        cfg = self.settings
+        self.assertEqual(await self.control.async_apply("charge"), "charge")
+        price = self.states[cfg["price_sensor"]]
+        price.state = "20"
+        self.writes.clear()
+
+        self.assertEqual(await self.control.async_apply("hold"), "hold")
+        self.assertEqual(self.writes, [(cfg["command_control"], cfg["stop_option"])])
+        self.assertEqual(self.control.state(cfg["ems_state"]), cfg["forced_mode"])
+        self.assertTrue(self.control.can_control(holding=True))
+
+        price.state = "20.01"
+        self.assertEqual(await self.control.async_apply("hold"), "blocked")
+        self.assertEqual(self.control.state(cfg["ems_state"]), cfg["normal_mode"])
+        self.assertIsNone(self.control.recovery)
+
     async def test_different_power_steps_are_rounded_down_on_charge_and_release(self):
         cfg = self.settings
         cfg.update(charge_w=2300, storage_charge_w=4860)

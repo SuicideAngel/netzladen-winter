@@ -358,6 +358,12 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
             target = min(100.0, max(backup, (needed + buffer_kwh) / capacity * 100))
             reason = 'Stundenprofil, PV-Prognose und Energiepuffer'
     target = round(target, 1)
+    was_holding_full = old.get('price_full_hold', False) and (owned or not settings['control_enabled'])
+    price_full_hold = (price_based and hardware_valid and forecast_valid
+                       and (was_holding_full or (target == 100 and soc >= target))
+                       and in_window(settings, now, price_ct, charging=charging or was_holding_full))
+    if price_full_hold:
+        target = 100.0
     # Deckung fuer REST der Nacht plus Tagesziel: nur dann Eigenverbrauch zulassen.
     night_need = 0.0
     if hardware_valid and night:
@@ -374,7 +380,10 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
 
     # Auch nach einem Neustart ausserhalb des Fensters: zuerst freigeben.
     command = 'release' if owned else 'idle'
-    if charging_allowed:
+    if price_full_hold:
+        command = 'hold'
+        reason = 'Akku voll: Entladestopp bis zum Ende des günstigen Tarifs'
+    elif charging_allowed:
         if not hardware_valid:
             reason = 'Ladestand, Kapazität oder Reserve ungültig'
         elif not forecast_valid:
@@ -465,7 +474,8 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
                    'low_pv_kwh': low_pv_kwh, 'max_charge_w': charge_w,
                    'storage_charge_w': storage_charge_w,
                    'load_profile': profile, 'profile_counts': counts,
-                   'full_date': full_date, 'snapshot': snapshot, 'hours': history,
+                   'full_date': full_date, 'price_full_hold': price_full_hold,
+                   'snapshot': snapshot, 'hours': history,
                    'profile_source': '14 Tage mit einstellbarem Startwert'})
 
 

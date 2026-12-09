@@ -105,7 +105,8 @@ class WinterCoordinator(DataUpdateCoordinator):
             owned = self.control.recovery is not None
             status = None
             try:
-                if owned and (self.control.releasing or not self.control.can_control()):
+                holding_full = self.previous.get("price_full_hold", False)
+                if owned and (self.control.releasing or not self.control.can_control(holding=holding_full)):
                     status = "idle" if await self.control.async_release() else "release_pending"
                 weather = await self.async_weather(now)
                 entities = {}

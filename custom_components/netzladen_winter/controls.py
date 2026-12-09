@@ -137,17 +137,18 @@ class BatteryControl:
         return (self.settings["tariff_mode"] == "price" and self.recovery is not None and not self.releasing
                 and self.state(self.settings["command_state"]) == self.settings["charge_option"])
 
-    def can_control(self):
+    def can_control(self, *, holding=False):
         automation = self.settings.get("interlock_automation")
         return (not self.stopping and self.settings["control_enabled"]
                 and in_window(self.settings, dt_util.now(), self.current_price(),
-                              charging=self.is_charging())
+                              charging=holding or self.is_charging())
                 and (not automation or self.state(automation) == "off"))
 
     async def async_apply(self, command):
         if self.releasing:
             return "idle" if await self.async_release() else "release_pending"
-        if command not in ("charge", "hold") or not self.can_control():
+        holding = command == "hold"
+        if command not in ("charge", "hold") or not self.can_control(holding=holding):
             if self.recovery and not await self.async_release():
                 return "release_pending"
             if self.settings["control_enabled"] and command in ("charge", "hold"):
@@ -193,13 +194,13 @@ class BatteryControl:
                   or self.state(cfg["command_state"]) not in (cfg["charge_option"], cfg["stop_option"])):
                 raise HomeAssistantError("Unerwarteter Betriebszustand am Wechselrichter")
 
-            if command == "hold":
+            if holding:
                 await self.async_write(cfg["command_control"], cfg["stop_option"])
             limits = {cfg["charge_limit"]: limit, cfg["max_soc_control"]: 100}
             for entity, value in limits.items():
                 await self.async_write(entity, value)
             await self.async_confirm(limits)
-            if not self.can_control():
+            if not self.can_control(holding=holding):
                 return "idle" if await self.async_release() else "release_pending"
             await self.async_write(cfg["ems_control"], cfg["forced_mode"])
             await self.async_confirm({cfg["ems_state"]: cfg["forced_mode"]})
@@ -214,7 +215,7 @@ class BatteryControl:
                 })
             else:
                 await self.async_confirm({cfg["command_state"]: cfg["stop_option"]})
-            if not self.can_control():
+            if not self.can_control(holding=holding):
                 return "idle" if await self.async_release() else "release_pending"
             return command
         except (HomeAssistantError, TimeoutError, OSError) as err:

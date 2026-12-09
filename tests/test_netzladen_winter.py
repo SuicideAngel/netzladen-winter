@@ -109,11 +109,31 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(self.plan()["command"], "idle")
 
     def test_dynamic_tariff_checks_active_months_and_target(self):
-        self.settings.update(tariff_mode="price", price_limit_ct=20)
+        self.settings.update(tariff_mode="price", price_limit_ct=20, fallback_load_kw=0.1)
         self.readings["battery_soc"] = 100
         self.assertEqual(self.plan(owned=True, price_ct=15)["command"], "release")
         self.settings["winter_months"] = ["12"]
         self.assertFalse(self.plan(price_ct=-5)["charging_allowed"])
+
+    def test_dynamic_tariff_holds_a_full_battery_until_price_exceeds_limit(self):
+        self.now += timedelta(hours=4)
+        self.settings.update(tariff_mode="price", low_pv_kwh=100, control_enabled=True)
+        self.assertEqual(self.plan(price_ct=19)["command"], "charge")
+        self.readings["battery_soc"] = 100
+        self.assertEqual(self.plan(price_ct=20)["command"], "idle")
+        full = self.plan(owned=True, charging=True, price_ct=20)
+        self.assertEqual(full["command"], "hold")
+
+        self.now += timedelta(hours=2)
+        self.readings["battery_soc"] = 97.8
+        for price in (19.9, 20):
+            self.assertEqual(self.plan(previous=full, owned=True, price_ct=price)["command"], "hold")
+        for price in (20.01, None):
+            released = self.plan(previous=full, owned=True, price_ct=price)
+            self.assertEqual(released["command"], "release")
+            self.assertFalse(released["price_full_hold"])
+            self.assertEqual(self.plan(previous=released, price_ct=19)["command"], "charge")
+        self.assertEqual(self.plan(previous=full, price_ct=19)["command"], "charge")
 
     def test_price_units_and_legacy_fixed_window(self):
         self.assertEqual(planner.price_in_cents("20", "ct/kWh"), 20)
