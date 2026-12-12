@@ -44,7 +44,7 @@
         "data": {
           "pv_forecast_format": "Format der PV-Prognose",
           "pv_today": "PV-Prognose heute",
-          "pv_tomorrow": "PV-Prognose morgen (optional, für Stundenwerte)",
+          "pv_tomorrow": "PV-Prognose morgen (optional)",
           "weather": "Stündliche Wetterprognose (optional)",
           "outdoor_temperature": "Außentemperatur (optional)",
           "low_pv_kwh": "PV-Schwelle für Vollladung",
@@ -207,7 +207,7 @@
         "data": {
           "pv_forecast_format": "Format der PV-Prognose",
           "pv_today": "PV-Prognose heute",
-          "pv_tomorrow": "PV-Prognose morgen (optional, für Stundenwerte)",
+          "pv_tomorrow": "PV-Prognose morgen (optional)",
           "weather": "Stündliche Wetterprognose (optional)",
           "outdoor_temperature": "Außentemperatur (optional)",
           "low_pv_kwh": "PV-Schwelle für Vollladung",

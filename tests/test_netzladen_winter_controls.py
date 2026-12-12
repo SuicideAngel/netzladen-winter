@@ -170,6 +170,28 @@ class ControlTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.control.state(cfg["ems_state"]), cfg["normal_mode"])
         self.assertIsNone(self.control.recovery)
 
+    async def test_scheduled_hold_can_charge_at_limit_and_releases_at_price_change(self):
+        cfg = self.settings
+        price = self.states[cfg["price_sensor"]]
+        start = self.now
+        limit_start = start + timedelta(minutes=15)
+        end = limit_start + timedelta(minutes=15)
+        price.attributes["price_periods"] = [
+            {"start": left.isoformat(), "end": right.isoformat(), "price": amount}
+            for left, right, amount in (
+                (start, limit_start, 12), (limit_start, end, 20),
+                (end, end + timedelta(hours=1), 30),
+            )
+        ]
+        self.assertEqual(await self.control.async_apply("hold"), "hold")
+        self.now = limit_start
+        price.state = "20"
+        self.assertEqual(await self.control.async_apply("charge"), "charge")
+        self.assertEqual(await self.control.async_apply("hold"), "hold")
+        self.now = end
+        self.assertEqual(await self.control.async_apply("hold"), "blocked")
+        self.assertEqual(self.control.state(cfg["ems_state"]), cfg["normal_mode"])
+
     async def test_different_power_steps_are_rounded_down_on_charge_and_release(self):
         cfg = self.settings
         cfg.update(charge_w=2300, storage_charge_w=4860)

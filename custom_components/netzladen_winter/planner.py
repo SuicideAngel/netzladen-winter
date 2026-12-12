@@ -69,6 +69,88 @@ def in_window(settings, now, price_ct=None, *, charging=False):
     return now.timestamp() < window_end(settings, now)
 
 
+def price_periods(entity, now):
+    """Read dated price intervals or a recurring Octopus time-of-use schedule."""
+    if entity is None:
+        return []
+    attrs = entity.attributes
+    formats = [("price_periods", "price", attrs.get("unit_of_measurement"))]
+    if not (attrs.get("active_tariff_type") == "TimeOfUse" and attrs.get("timeslots")):
+        formats.append(("rates", "value_inc_vat", "EUR/kWh"))
+    for key, price_key, unit in formats:
+        rows = attrs.get(key)
+        if not isinstance(rows, (list, tuple)) or not rows:
+            continue
+        periods = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            start = parse_date(row.get("start"), now)
+            end = parse_date(row.get("end"), now)
+            price = price_in_cents(row.get(price_key), unit)
+            if start is not None and end is not None and price is not None:
+                if start.timestamp() < end.timestamp():
+                    periods.append((start.timestamp(), end.timestamp(), price))
+        return sorted(set(periods))
+
+    periods = []
+    slots = attrs.get("timeslots")
+    if not isinstance(slots, (list, tuple)):
+        return []
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        price = price_in_cents(slot.get("rate"), "ct/kWh")
+        rules = slot.get("activation_rules")
+        if not isinstance(rules, (list, tuple)):
+            continue
+        for rule in rules:
+            if not isinstance(rule, dict) or price is None:
+                continue
+            try:
+                start = datetime.time.fromisoformat(rule["from_time"])
+                end = datetime.time.fromisoformat(rule["to_time"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start.tzinfo is not None or end.tzinfo is not None or start == end:
+                continue
+            for offset in range(-1, 3):
+                date = now.date() + datetime.timedelta(days=offset)
+                end_date = date + datetime.timedelta(days=end < start)
+                left = datetime.datetime.combine(date, start, now.tzinfo).timestamp()
+                right = datetime.datetime.combine(end_date, end, now.tzinfo).timestamp()
+                if left < right:
+                    periods.append((left, right, price))
+    return sorted(set(periods))
+
+
+def price_window(periods, ts, limit, *, continuing=False):
+    """Find the cheap window end and the next confirmed cheap interval."""
+    current = [(i, row) for i, row in enumerate(periods) if row[0] <= ts < row[1]]
+    if len(current) != 1:
+        return (ts, None) if periods else (None, None)
+    index, (_, end, price) = current[0]
+    if price > limit or (price == limit and not continuing):
+        return ts, None
+    for start, stop, price in periods[index + 1:]:
+        if start < end:
+            return ts, None
+        if start != end or price > limit:
+            break
+        end = stop
+        index += 1
+    # A gap can contain another cheap period, so only use the next one if
+    # every intervening interval is known.
+    cursor = end
+    for start, stop, price in periods[index + 1:]:
+        if start != cursor:
+            break
+        if price < limit:
+            return end, start
+        cursor = stop
+    return end, None
+
+
 def grid_charge_power(settings):
     """Limit grid charging to the configured battery charging power."""
     grid_w = settings["charge_w"]
@@ -110,7 +192,7 @@ def pv_forecast(entities, settings, now, midnight, day_hours):
 
 
 def daily_pv_forecast(entity, now, day_slots, daylight):
-    """Estimate hourly PV production from today's reported energy and daylight."""
+    """Estimate hourly production from a daily total reported today and daylight."""
     if entity is None:
         return None
     reported = parse_date(entity.last_reported, now)
@@ -162,7 +244,7 @@ def conservative_pv(raw, low, weather, previous_fog):
 
 
 def calculate(now, settings, read, entities, weather_rows, old, owned, *,
-              price_ct=None, charging=False, daylight=None):
+              price_ct=None, charging=False, price_entity=None, daylight=None, next_daylight=None):
     """Return a plan, diagnostics and the data needed for the next calculation."""
     low_pv_kwh = settings['low_pv_kwh']
     buffer_kwh = settings['buffer_kwh']
@@ -328,29 +410,64 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
         capacity *= (100 - minimum) / 100
     full_date = old.get('full_date', '')
     price_based = settings.get('tariff_mode') == 'price'
-    deadline = ts if price_based else window_end(settings, now)
-    charging_allowed = in_window(settings, now, price_ct, charging=charging)
+    continuing_hold = old.get('command') == 'hold' and (owned or not settings['control_enabled'])
+    charging_allowed = in_window(settings, now, price_ct, charging=charging or continuing_hold)
+    price_end, next_cheap = (None, None)
+    if price_based and charging_allowed:
+        price_end, next_cheap = price_window(
+            price_periods(price_entity, now), ts, settings['price_limit_ct'],
+            continuing=charging or continuing_hold,
+        )
+        charging_allowed = price_end != ts
+    scheduled = price_end is not None and price_end > ts
+    deadline = (price_end if scheduled else ts) if price_based else window_end(settings, now)
     night = charging_allowed and not price_based
 
     if night and forecast_valid and pv_total <= low_pv_kwh:
         full_date = today
     force_full = not price_based and full_date == today
+    target_slots, target_solar, target_forecast_valid = day_slots, solar_per_slot, forecast_valid
+    if scheduled and deadline >= tomorrow_start.timestamp():
+        target_day = datetime.datetime.fromtimestamp(deadline, now.tzinfo)
+        target_start = target_day.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+        target_end = target_start + datetime.timedelta(days=1)
+        hours = round((target_end.timestamp() - target_start.timestamp()) / 3600)
+        target_slots = [
+            (moment, datetime.datetime.fromtimestamp(moment, now.tzinfo).hour)
+            for moment in (target_start.timestamp() + offset * 3600 for offset in range(hours))
+        ]
+        if forecast_format == "daily":
+            raw = (daily_pv_forecast(entities.get(settings.get("pv_tomorrow")), now,
+                                     target_slots, next_daylight)
+                   if target_day.date() == tomorrow_start.date() else None)
+            low = [value * 0.25 for value in raw] if raw is not None else []
+        else:
+            raw, low, _, _ = pv_forecast(entities, settings, target_day, target_start, hours)
+        target_forecast_valid = raw is not None
+        if target_forecast_valid:
+            target_solar, _, _ = conservative_pv(raw, low, {}, False)
+            for hour in range(24):
+                if sum(slot == hour for _, slot in target_slots) > 1:
+                    target_solar[hour] /= 2
     target = 100.0
     missing_forecast = ('PV-Tagesprognose für heute fehlt' if forecast_format == "daily"
                         else 'Stündliche PV-Prognose fehlt')
     reason = missing_forecast
-    if forecast_valid:
-        if force_full or pv_total <= low_pv_kwh:
+    if target_forecast_valid:
+        if not scheduled and (force_full or pv_total <= low_pv_kwh):
             target = 100.0
             reason = 'Sehr wenig PV: 100 % bis Ladeende'
         elif hardware_valid:
             floor = capacity * backup / 100
             needed = floor
-            for start, hour in reversed(day_slots):
+            for start, hour in reversed(target_slots):
                 if start + 3600 <= deadline:
                     break
-                fraction = (start + 3600 - max(start, deadline)) / 3600
-                net = (profile[hour] - solar_per_slot[hour]) * fraction
+                right = min(start + 3600, next_cheap) if next_cheap is not None else start + 3600
+                fraction = (right - max(start, deadline)) / 3600
+                if fraction <= 0:
+                    continue
+                net = (profile[hour] - target_solar[hour]) * fraction
                 if net >= 0:
                     needed = min(capacity, needed + min(PV_STORAGE_KW * fraction, net) / ETA)
                 else:
@@ -359,24 +476,18 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
             reason = 'Stundenprofil, PV-Prognose und Energiepuffer'
     target = round(target, 1)
     was_holding_full = old.get('price_full_hold', False) and (owned or not settings['control_enabled'])
-    price_full_hold = (price_based and hardware_valid and forecast_valid
+    price_full_hold = (price_based and price_end is None and hardware_valid and forecast_valid
                        and (was_holding_full or (target == 100 and soc >= target))
                        and in_window(settings, now, price_ct, charging=charging or was_holding_full))
     if price_full_hold:
         target = 100.0
-    # Deckung fuer REST der Nacht plus Tagesziel: nur dann Eigenverbrauch zulassen.
+    # Nachtbedarf bleibt als Diagnose sichtbar; das Ladeziel beginnt am Fensterende.
     night_need = 0.0
     if hardware_valid and night:
         for start, hour in day_slots:
             remaining = max(0, min(deadline, start + 3600) - max(ts, start)) / 3600
             night_need += max(0, profile[hour] - solar_per_slot[hour]) * remaining / ETA
     night_required = target * capacity / 100 + night_need if hardware_valid else None
-    previous_free = old.get('night_self_consumption', False) and old.get('date') == today
-    # Hysterese verhindert staendiges Umschalten nahe der Grenze.
-    margin = 0.2 if previous_free else 0.5
-    night_free = (hardware_valid and forecast_valid and weather_valid and not force_full
-                  and pv_total > low_pv_kwh and night
-                  and soc * capacity / 100 >= night_required + margin)
 
     # Auch nach einem Neustart ausserhalb des Fensters: zuerst freigeben.
     command = 'release' if owned else 'idle'
@@ -386,15 +497,17 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
     elif charging_allowed:
         if not hardware_valid:
             reason = 'Ladestand, Kapazität oder Reserve ungültig'
-        elif not forecast_valid:
+        elif not target_forecast_valid:
             reason = missing_forecast
-        elif price_based:
+            if scheduled and deadline >= tomorrow_start.timestamp():
+                command = 'hold'
+                reason = 'PV-Prognose für den Tag des Tarifwechsels fehlt: Speicher hält'
+        elif price_based and not scheduled:
             if soc < target:
                 command = 'charge'
-        elif night_free:
-            reason = 'Akku deckt Restnacht und Tagesziel'
         elif soc >= target:
             command = 'hold'
+            reason += ' · Ladeziel erreicht: Entladestopp bis Ladeende'
         elif target == 100:
             command = 'charge'
         else:
@@ -402,6 +515,8 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
             need_hours = (target - soc) * capacity / 100 / ETA / (charge_w / 1000)
             was_charging = old.get('command') == 'charge' and old.get('date') == today
             command = 'charge' if was_charging or remaining <= need_hours + 10 / 60 else 'hold'
+    elif price_end == ts:
+        reason = 'Preisfahrplan gibt keine günstige Phase frei'
 
     # Tagesvergleich ohne Einfluss auf die Ladesteuerung.
     daily_forecasts = old.get('daily_forecasts', {})
@@ -460,9 +575,11 @@ def calculate(now, settings, read, entities, weather_rows, old, owned, *,
                    'charging_allowed': charging_allowed,
                    'electricity_price_ct': price_ct if price_based else None,
                    'price_limit_ct': settings['price_limit_ct'] if price_based else None,
-                   'target': target if hardware_valid and forecast_valid else None,
+                   'target': target if hardware_valid and target_forecast_valid else None,
                    'reason': reason, 'hardware_valid': hardware_valid,
-                   'night_self_consumption': night_free and night,
+                   'price_window_end': datetime.datetime.fromtimestamp(price_end, now.tzinfo).isoformat()
+                   if scheduled else None,
+                   'night_self_consumption': False,
                    'night_required_kwh': round(night_required, 3) if night_required is not None else None,
                    'night_load_kwh': round(night_need, 3),
                    'weather_valid': weather_valid, 'wp_model_source': model_source,

@@ -38,13 +38,13 @@ class PlannerTest(unittest.TestCase):
         ]
 
     def plan(self, previous=None, owned=False, price_ct=None, charging=False,
-             entities=None, daylight=None):
+             entities=None, daylight=None, price_entity=None, next_daylight=None):
         if entities is None:
             entities = {"sensor.pv": SimpleNamespace(state="16", attributes={"detailedHourly": self.rows})}
         return planner.calculate(
             self.now, self.settings, lambda key, kind: self.readings.get(key), entities,
             self.weather, previous or {}, owned, price_ct=price_ct, charging=charging,
-            daylight=daylight,
+            daylight=daylight, price_entity=price_entity, next_daylight=next_daylight,
         )
 
     def test_daily_forecast_uses_today_total_and_daylight(self):
@@ -135,6 +135,80 @@ class PlannerTest(unittest.TestCase):
             self.assertEqual(self.plan(previous=released, price_ct=19)["command"], "charge")
         self.assertEqual(self.plan(previous=full, price_ct=19)["command"], "charge")
 
+    def test_dated_prices_bridge_to_the_next_cheap_period(self):
+        self.settings["tariff_mode"] = "price"
+        rates = [
+            {"start": self.now.replace(hour=start, minute=minute).isoformat(),
+             "end": self.now.replace(hour=end, minute=end_minute).isoformat(),
+             "value_inc_vat": price}
+            for start, minute, end, end_minute, price in (
+                (0, 0, 1, 15, 0.18), (1, 15, 3, 30, 0.20),
+                (3, 30, 7, 0, 0.30), (7, 0, 8, 0, 0.16),
+            )
+        ]
+        price_entity = SimpleNamespace(attributes={"rates": rates})
+        initial = self.plan(price_ct=18, price_entity=price_entity)
+        expected = round((3.5 * 0.8 / planner.ETA + 1) / 15.2 * 100, 1)
+        self.assertEqual(initial["target"], expected)
+        self.assertEqual(initial["price_window_end"], self.now.replace(hour=3, minute=30).isoformat())
+        self.assertEqual(initial["command"], "hold")
+
+        self.now = self.now.replace(hour=3, minute=20)
+        self.assertEqual(self.plan(price_ct=20, price_entity=price_entity)["command"], "idle")
+        plan = self.plan(initial, owned=True, price_ct=20, price_entity=price_entity)
+        self.assertEqual(plan["command"], "charge")
+        self.readings["battery_soc"] = expected
+        self.assertEqual(self.plan(plan, owned=True, price_ct=20, charging=True,
+                                   price_entity=price_entity)["command"], "hold")
+
+        self.now = self.now.replace(hour=3, minute=30)
+        self.assertEqual(self.plan(plan, owned=True, price_ct=18,
+                                   price_entity=price_entity)["command"], "release")
+        self.now = self.now.replace(hour=7, minute=0)
+        later = self.plan(price_ct=16, price_entity=price_entity)
+        self.assertEqual(later["price_window_end"], self.now.replace(hour=8).isoformat())
+
+    def test_octopus_go_uses_recurring_tariff_without_a_fixed_window(self):
+        self.settings.update(tariff_mode="price", end_time="02:00:00")
+        price_entity = SimpleNamespace(attributes={
+            "unit_of_measurement": "€/kWh", "active_tariff_type": "TimeOfUse",
+            "timeslots": [
+                {"rate": "18.68895", "activation_rules": [{"from_time": "00:00", "to_time": "05:00"}]},
+                {"rate": "28.68971", "activation_rules": [{"from_time": "05:00", "to_time": "00:00"}]},
+            ],
+        })
+        initial = self.plan(price_ct=18.68895, price_entity=price_entity)
+        self.assertEqual(initial["price_window_end"], self.now.replace(hour=5).isoformat())
+        self.now = self.now.replace(hour=2)
+        self.readings["battery_soc"] = 100
+        current = self.plan(price_ct=18.68895, price_entity=price_entity)
+        self.assertEqual(current["target"], initial["target"])
+        self.assertEqual(current["command"], "hold")
+
+    def test_price_period_across_midnight_uses_tomorrows_pv(self):
+        self.settings.update(tariff_mode="price", pv_tomorrow="sensor.pv_tomorrow")
+        tomorrow = self.now + timedelta(days=1)
+        self.now = self.now.replace(hour=21)
+        deadline = tomorrow.replace(hour=4)
+        price_entity = SimpleNamespace(attributes={
+            "unit_of_measurement": "ct/kWh",
+            "price_periods": [{"start": self.now.isoformat(), "end": deadline.isoformat(), "price": 18}],
+        })
+        today = SimpleNamespace(state="16", attributes={"detailedHourly": self.rows})
+        next_rows = [
+            {**row, "period_start": tomorrow.replace(hour=hour).isoformat()}
+            for hour, row in enumerate(self.rows)
+        ]
+        pv_tomorrow = SimpleNamespace(state="16", attributes={"detailedHourly": next_rows})
+        missing = self.plan(price_ct=18, price_entity=price_entity)
+        self.assertIsNone(missing["target"])
+        self.assertEqual(missing["command"], "hold")
+        plan = self.plan(price_ct=18, price_entity=price_entity,
+                         entities={"sensor.pv": today, "sensor.pv_tomorrow": pv_tomorrow})
+        self.assertGreater(plan["target"], self.readings["battery_soc"])
+        self.assertEqual(plan["price_window_end"], deadline.isoformat())
+        self.assertEqual(plan["command"], "hold")
+
     def test_price_units_and_legacy_fixed_window(self):
         self.assertEqual(planner.price_in_cents("20", "ct/kWh"), 20)
         self.assertEqual(planner.price_in_cents("0.07", "€ / kWh"), 7)
@@ -220,6 +294,33 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(self.plan()["command"], "charge")
         self.now += timedelta(hours=3)
         self.assertEqual(self.plan(owned=True)["command"], "release")
+
+    def test_fixed_window_holds_at_or_above_the_morning_target(self):
+        self.settings["end_time"] = "05:00:00"
+        for row in self.rows:
+            row["pv_estimate"] *= 3
+            row["pv_estimate10"] *= 3
+        initial = self.plan()
+        self.assertGreater(initial["target"], self.readings["battery_soc"])
+        self.assertLess(initial["target"], 90)
+        self.assertEqual(initial["command"], "hold")
+
+        self.now += timedelta(hours=4, minutes=30)
+        charging = self.plan(previous=initial, owned=True)
+        self.assertEqual(charging["target"], initial["target"])
+        self.assertEqual(charging["command"], "charge")
+
+        self.readings["battery_soc"] = charging["target"]
+        self.assertEqual(self.plan(previous=charging, owned=True)["command"], "hold")
+
+        self.readings["battery_soc"] = 100
+        self.now = self.now.replace(hour=0, minute=0)
+        surplus = self.plan()
+        self.assertEqual(surplus["command"], "hold")
+        self.assertFalse(surplus["night_self_consumption"])
+
+        self.now = self.now.replace(hour=5)
+        self.assertEqual(self.plan(previous=surplus, owned=True)["command"], "release")
 
     def test_storage_and_grid_charge_limits_are_independent(self):
         self.settings["charge_w"] = 3500
