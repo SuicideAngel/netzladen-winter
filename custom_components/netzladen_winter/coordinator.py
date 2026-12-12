@@ -1,6 +1,7 @@
 """Read local entities, calculate the plan and synchronize the battery controller."""
 
 import asyncio
+from datetime import timedelta
 import logging
 
 from homeassistant.exceptions import HomeAssistantError
@@ -11,7 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DEFAULTS, DOMAIN, LEARNING_KEYS, NAME
 from .controls import BatteryControl, price_from_state
-from .planner import calculate, energy_to_kwh, finite
+from .planner import calculate, energy_to_kwh, finite, price_periods
 
 LOGGER = logging.getLogger(__name__)
 
@@ -90,7 +91,10 @@ class WinterCoordinator(DataUpdateCoordinator):
         return []
 
     async def async_price_changed(self, event):
-        if price_from_state(event.data["old_state"]) != price_from_state(event.data["new_state"]):
+        old, new = event.data["old_state"], event.data["new_state"]
+        now = dt_util.now()
+        if (price_from_state(old) != price_from_state(new)
+                or price_periods(old, now) != price_periods(new, now)):
             await self.async_cycle()
 
     async def async_cycle(self, _event_time=None):
@@ -105,8 +109,8 @@ class WinterCoordinator(DataUpdateCoordinator):
             owned = self.control.recovery is not None
             status = None
             try:
-                holding_full = self.previous.get("price_full_hold", False)
-                if owned and (self.control.releasing or not self.control.can_control(holding=holding_full)):
+                holding = self.previous.get("command") == "hold"
+                if owned and (self.control.releasing or not self.control.can_control(holding=holding)):
                     status = "idle" if await self.control.async_release() else "release_pending"
                 weather = await self.async_weather(now)
                 entities = {}
@@ -115,15 +119,22 @@ class WinterCoordinator(DataUpdateCoordinator):
                         entities[entity_id] = self.hass.states.get(entity_id)
                 charging = (self.control.is_charging() if self.settings["control_enabled"]
                             else self.previous.get("command") == "charge")
-                daylight = None
+                daylight = next_daylight = None
                 if self.settings["pv_forecast_format"] == "daily":
                     daylight = (
                         get_astral_event_date(self.hass, "sunrise", now.date()),
                         get_astral_event_date(self.hass, "sunset", now.date()),
                     )
+                    if self.settings["tariff_mode"] == "price" and self.settings.get("pv_tomorrow"):
+                        tomorrow = now.date() + timedelta(days=1)
+                        next_daylight = (
+                            get_astral_event_date(self.hass, "sunrise", tomorrow),
+                            get_astral_event_date(self.hass, "sunset", tomorrow),
+                        )
                 plan = calculate(
                     now, self.settings, self.read, entities, weather, self.previous, owned,
-                    price_ct=self.control.current_price(), charging=charging, daylight=daylight,
+                    price_ct=self.control.current_price(), charging=charging,
+                    price_entity=self.control.price_entity(), daylight=daylight, next_daylight=next_daylight,
                 )
                 if status is None:
                     status = await self.control.async_apply(plan["command"])

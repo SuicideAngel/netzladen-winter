@@ -11,7 +11,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import CONTROL_OPTIONS, CONTROL_READBACK, CONTROL_TARGETS, DOMAIN
-from .planner import finite, grid_charge_power, in_window, price_in_cents
+from .planner import finite, grid_charge_power, in_window, price_in_cents, price_periods, price_window
 
 LOGGER = logging.getLogger(__name__)
 UNAVAILABLE = (None, "unknown", "unavailable")
@@ -121,11 +121,14 @@ class BatteryControl:
                 f"Wechselrichter bestätigt die Sollwerte nicht: {', '.join(pending)}"
             ) from err
 
-    def current_price(self):
+    def price_entity(self):
         if self.settings["tariff_mode"] != "price":
             return None
         entity_id = self.settings.get("price_sensor")
-        state = self.hass.states.get(entity_id) if entity_id else None
+        return self.hass.states.get(entity_id) if entity_id else None
+
+    def current_price(self):
+        state = self.price_entity()
         if state is None:
             return None
         age = (dt_util.utcnow() - state.last_reported).total_seconds()
@@ -139,23 +142,35 @@ class BatteryControl:
 
     def can_control(self, *, holding=False):
         automation = self.settings.get("interlock_automation")
-        return (not self.stopping and self.settings["control_enabled"]
-                and in_window(self.settings, dt_util.now(), self.current_price(),
-                              charging=holding or self.is_charging())
-                and (not automation or self.state(automation) == "off"))
+        now = dt_util.now()
+        continuing = holding or self.is_charging()
+        if (self.stopping or not self.settings["control_enabled"]
+                or not in_window(self.settings, now, self.current_price(), charging=continuing)
+                or (automation and self.state(automation) != "off")):
+            return False
+        if self.settings["tariff_mode"] == "price":
+            end, _ = price_window(
+                price_periods(self.price_entity(), now), now.timestamp(),
+                self.settings["price_limit_ct"], continuing=continuing,
+            )
+            return end != now.timestamp()
+        return True
 
     async def async_apply(self, command):
         if self.releasing:
             return "idle" if await self.async_release() else "release_pending"
         holding = command == "hold"
-        if command not in ("charge", "hold") or not self.can_control(holding=holding):
+        cfg = self.settings
+        continuing_hold = (self.recovery is not None
+                           and self.state(cfg["ems_state"]) == cfg["forced_mode"]
+                           and self.state(cfg["command_state"]) == cfg["stop_option"])
+        if command not in ("charge", "hold") or not self.can_control(holding=holding or continuing_hold):
             if self.recovery and not await self.async_release():
                 return "release_pending"
             if self.settings["control_enabled"] and command in ("charge", "hold"):
                 return "blocked"
             return "idle" if self.settings["control_enabled"] else "preview"
 
-        cfg = self.settings
         try:
             charge_w = Decimal(str(grid_charge_power(cfg)))
             limit_scale = self.number_scale(cfg["charge_limit"], "W")
@@ -200,14 +215,14 @@ class BatteryControl:
             for entity, value in limits.items():
                 await self.async_write(entity, value)
             await self.async_confirm(limits)
-            if not self.can_control(holding=holding):
+            if not self.can_control(holding=holding or continuing_hold):
                 return "idle" if await self.async_release() else "release_pending"
             await self.async_write(cfg["ems_control"], cfg["forced_mode"])
             await self.async_confirm({cfg["ems_state"]: cfg["forced_mode"]})
             if command == "charge":
                 await self.async_write(cfg["forced_power"], power)
                 await self.async_confirm({**limits, cfg["forced_power"]: power})
-                if not self.can_control():
+                if not self.can_control(holding=continuing_hold):
                     return "idle" if await self.async_release() else "release_pending"
                 await self.async_write(cfg["command_control"], cfg["charge_option"])
                 await self.async_confirm({
