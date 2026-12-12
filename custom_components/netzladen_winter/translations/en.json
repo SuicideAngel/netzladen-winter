@@ -44,7 +44,7 @@
         "data": {
           "pv_forecast_format": "PV forecast format",
           "pv_today": "PV forecast for today",
-          "pv_tomorrow": "PV forecast for tomorrow (optional, for hourly forecasts)",
+          "pv_tomorrow": "PV forecast for tomorrow (optional)",
           "weather": "Hourly weather forecast (optional)",
           "outdoor_temperature": "Outdoor temperature (optional)",
           "low_pv_kwh": "PV threshold for a full charge",
@@ -207,7 +207,7 @@
         "data": {
           "pv_forecast_format": "PV forecast format",
           "pv_today": "PV forecast for today",
-          "pv_tomorrow": "PV forecast for tomorrow (optional, for hourly forecasts)",
+          "pv_tomorrow": "PV forecast for tomorrow (optional)",
           "weather": "Hourly weather forecast (optional)",
           "outdoor_temperature": "Outdoor temperature (optional)",
           "low_pv_kwh": "PV threshold for a full charge",
